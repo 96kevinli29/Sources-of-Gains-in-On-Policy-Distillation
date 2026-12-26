@@ -2,7 +2,7 @@
 
 [Interactive results](https://seafill.info/opd/) · [Paper PDF](https://seafill.info/opd/paper.pdf) · [arXiv record](https://arxiv.org/abs/2609.37326) · [BibTeX](https://seafill.info/opd/citation.bib)
 
-Hongyang (Kevin) Li, Yiming Zhu, Xiao Li, Caesar Wu, Said Mammar, Pascal Bouvry
+Hongyang Li, Yiming Zhu, Xiao Li, Caesar Wu, Said Mammar, Pascal Bouvry
 
 **Where do gains come from?** Across 14 mathematics comparisons, problems solved at least once before distillation account for 80.1–100% of the net pass@1 gain. Coverage can increase, decrease or stay fixed. Longer responses and more attempts can change which checkpoint performs better.
 
