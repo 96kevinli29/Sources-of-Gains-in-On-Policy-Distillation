@@ -1,0 +1,340 @@
+diff --git a/verl/experimental/agent_loop/agent_loop.py b/verl/experimental/agent_loop/agent_loop.py
+index 268f8d5f..1ce371b3 100644
+--- a/verl/experimental/agent_loop/agent_loop.py
++++ b/verl/experimental/agent_loop/agent_loop.py
+@@ -511,6 +511,17 @@ class AgentLoopWorker:
+             sampling_params["top_p"] = config.val_kwargs.top_p
+             sampling_params["top_k"] = config.val_kwargs.top_k
+             sampling_params["temperature"] = config.val_kwargs.temperature
++            # ── opd_project 补丁：让 val 用独立的生成预算 ──
++            # verl 原生把 rollout.response_length 绑死在 data.max_response_length，
++            # val 只能和训练同长度。但 OPD 需要「训练短(7,168，文献最优)、评测长(避免截断)」。
++            # vllm_async_server 的 max_tokens 解析优先取 sampling_params 里的值
++            # （见 vllm_async_server.py "if 'max_tokens' in sampling_params"），
++            # 所以这里注入即可，无需改引擎。
++            # ⚠ 仍受 max_model_len 上限约束：引擎的 max_model_len 必须 ≥ prompt + 此值。
++            _vlen = getattr(config.val_kwargs, "response_length", None) or 0
++            if _vlen and _vlen > 0:
++                sampling_params["max_tokens"] = int(_vlen)
++            # ── 补丁结束 ──
+ 
+         # by default, we assume it's a single turn agent
+         if "agent_name" not in batch.non_tensor_batch:
+@@ -646,6 +657,13 @@ class AgentLoopWorker:
+         # - position_ids: sequential positions for tokens, starting at 0
+         #   e.g., [0,0,0,0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,0,0,0,0]
+ 
++        # ── opd_project 补丁：batch padding 也要用 val 的长度 ──
++        # 否则 val 生成到 16,384、这里却按训练的 7,168 padding，
++        # _postprocess 拼 batch 时报 "Expected size 7168 but got size 16384"。
++        # 2026-09-06 踩过：只改了单条截断，漏了这里的批级 padding。
++        _vlen = getattr(self.rollout_config.val_kwargs, "response_length", None) or 0
++        _pad_len = _vlen if (validate and _vlen > 0) else self.rollout_config.response_length
++
+         # TODO(wuxibin): remove padding and use tensordict.
+         prompt_output = self._pad_token_ids(
+             output.prompt_ids,
+@@ -656,21 +674,21 @@ class AgentLoopWorker:
+ 
+         response_output = self._pad_token_ids(
+             output.response_ids,
+-            max_length=self.rollout_config.response_length,
++            max_length=_pad_len,
+             padding_side="right",
+             return_attention_mask=True,
+         )
+ 
+         response_mask_output = self._pad_token_ids(
+             output.response_mask,
+-            max_length=self.rollout_config.response_length,
++            max_length=_pad_len,
+             padding_side="right",
+             return_attention_mask=False,
+         )
+ 
+         response_logprobs = None
+         if output.response_logprobs is not None:
+-            pad_size = self.rollout_config.response_length - len(output.response_logprobs)
++            pad_size = _pad_len - len(output.response_logprobs)
+             response_logprobs = torch.tensor(output.response_logprobs + [0.0] * pad_size).unsqueeze(0)
+ 
+         response_mask = response_mask_output["input_ids"] * response_output["attention_mask"]
+diff --git a/verl/experimental/agent_loop/single_turn_agent_loop.py b/verl/experimental/agent_loop/single_turn_agent_loop.py
+index 5324c699..72564970 100644
+--- a/verl/experimental/agent_loop/single_turn_agent_loop.py
++++ b/verl/experimental/agent_loop/single_turn_agent_loop.py
+@@ -34,9 +34,14 @@ class SingleTurnAgentLoop(AgentLoopBase):
+         self.prompt_length = self.rollout_config.prompt_length
+         self.response_length = self.rollout_config.response_length
+ 
++
+     @rollout_trace_op
+     async def run(self, sampling_params: dict[str, Any], **kwargs) -> AgentLoopOutput:
+         messages = list(kwargs["raw_prompt"])
++        # ── opd_project 补丁：本次截断长度 ──
++        # agent_loop.py 只在 validate 时往 sampling_params 注入 max_tokens，
++        # 所以它的存在即「这是 val」。用它做截断上限，避免 val 生成了长的又被截回训练长度。
++        _rl = int(sampling_params.get("max_tokens") or 0) or self.response_length
+ 
+         # 1. extract multimodal inputs from messages
+         multi_modal_data = await self.process_multi_modal_info(messages)
+@@ -72,11 +77,11 @@ class SingleTurnAgentLoop(AgentLoopBase):
+ 
+         output: AgentLoopOutput = AgentLoopOutput(
+             prompt_ids=prompt_ids,
+-            response_ids=output.token_ids[: self.response_length],
+-            response_mask=response_mask[: self.response_length],
+-            response_logprobs=output.log_probs[: self.response_length] if output.log_probs else None,
++            response_ids=output.token_ids[: _rl],
++            response_mask=response_mask[: _rl],
++            response_logprobs=output.log_probs[: _rl] if output.log_probs else None,
+             routed_experts=(
+-                output.routed_experts[: len(prompt_ids) + self.response_length]
++                output.routed_experts[: len(prompt_ids) + _rl]
+                 if output.routed_experts is not None
+                 else None
+             ),
+diff --git a/verl/trainer/config/rollout/rollout.yaml b/verl/trainer/config/rollout/rollout.yaml
+index 1bb0f719..7ae9a5b8 100644
+--- a/verl/trainer/config/rollout/rollout.yaml
++++ b/verl/trainer/config/rollout/rollout.yaml
+@@ -161,6 +161,17 @@ val_kwargs:
+   # Whether to sample during training rollout. False uses greedy sampling.
+   do_sample: False
+ 
++  # ── opd_project 补丁：val 独立生成预算 ──
++  # verl 原生把 rollout.response_length 绑死 data.max_response_length，训练和 val 同长度。
++  # OPD 需要「训练短(7,168，文献最优)、val 长(避免截断)」。
++  # null = 沿用训练长度（保持 verl 原生行为不变）。
++  # ⚠ 必须同时改三处，缺一不可（2026-09-06 分两次踩到）：
++  #   1) 本 yaml（Hydra 先按 struct 校验键，缺了就 "not in struct"）
++  #   2) workers/config/rollout.py 的 SamplingConfig dataclass（缺了报 unexpected keyword）
++  #   3) agent_loop.py 注入 max_tokens + single_turn_agent_loop.py 后处理截断
++  # 另注：不能走环境变量 —— AgentLoopWorker 是 Ray actor 跑在别的节点，export 传不到。
++  response_length: null
++
+ # Multi-turn tool config.
+ multi_turn:
+ 
+diff --git a/verl/trainer/distillation/losses.py b/verl/trainer/distillation/losses.py
+index 07df0850..dd9d2071 100644
+--- a/verl/trainer/distillation/losses.py
++++ b/verl/trainer/distillation/losses.py
+@@ -266,10 +266,23 @@ def distillation_loss(
+         if response_mask.is_nested:
+             response_mask = response_mask.to_padded_tensor(False)
+         rollout_is_weights = data.get("rollout_is_weights", None)
++        advantages = -distillation_losses.detach()
++        # Stop demonstration (verl/trainer/ppo/stop_demo.py): the inserted </think> gets the fixed advantage stored in
++        # stop_demo_mask instead of the teacher-based one (the teacher log-prob at that position was zeroed).
++        stop_demo_mask = data.get("stop_demo_mask", None)
++        if stop_demo_mask is not None:
++            if stop_demo_mask.is_nested:
++                stop_demo_mask = stop_demo_mask.to_padded_tensor(0.0)
++            stop_demo_mask = stop_demo_mask[:, : advantages.shape[1]].to(advantages.device)
++            # the mask carries the advantage value itself (set on the driver), so workers need no env var
++            advantages = torch.where(stop_demo_mask != 0, stop_demo_mask.to(advantages.dtype), advantages)
++            distillation_metrics["stop_demo/tokens_in_microbatch"] = Metric(
++                value=float((stop_demo_mask != 0).sum().item()), aggregation=AggregationType.SUM
++            )
+         distillation_loss, pg_metrics = policy_loss_fn(
+             old_log_prob=old_log_prob,
+             log_prob=log_prob,
+-            advantages=-distillation_losses.detach(),
++            advantages=advantages,
+             response_mask=response_mask,
+             loss_agg_mode=loss_agg_mode,
+             config=loss_config,
+diff --git a/verl/trainer/ppo/metric_utils.py b/verl/trainer/ppo/metric_utils.py
+index 946f7611..a801c48e 100644
+--- a/verl/trainer/ppo/metric_utils.py
++++ b/verl/trainer/ppo/metric_utils.py
+@@ -460,6 +460,22 @@ def compute_variance_proxy_metrics(batch: DataProto, gradient_norm: float = None
+     return metrics
+ 
+ 
++def _nan_safe(fn):
++    """把 numpy 的 nan* 聚合包成"全 nan 直接返回 nan"。
++
++    两个理由，都在 2026-09-06 本地单测里现场撞到：
++      1. np.nanmax 传入全 nan 的 Python list 会抛 AttributeError
++         (nanfunctions._copyto 对标量走 a.dtype.type)。生产第一次验证就会整个作业崩。
++      2. 即使不崩，全 nan 切片会刷 RuntimeWarning。短路掉就没有告警，
++         也不必依赖全局 warnings filter 的状态。
++    全 nan 返回 nan 是语义正确的：该题一个样本都没闭合 </think>，
++    条件正确率 score_if_closed 本就无定义，填 0 会和"闭合了但答错"混淆。"""
++    def _f(x):
++        a = np.asarray(x, dtype=float)
++        return float("nan") if a.size == 0 or np.isnan(a).all() else float(fn(a))
++    return _f
++
++
+ def bootstrap_metric(
+     data: list[Any],
+     subset_size: int,
+@@ -510,7 +526,8 @@ def bootstrap_metric(
+ 
+     # compute mean and std for each metric function
+     result = [
+-        (float(np.mean(metric_results[fn_idx])), float(np.std(metric_results[fn_idx]))) for fn_idx in range(n_fns)
++        (_nan_safe(np.nanmean)(metric_results[fn_idx]), _nan_safe(np.nanstd)(metric_results[fn_idx]))
++        for fn_idx in range(n_fns)
+     ]
+     return result
+ 
+@@ -603,9 +620,13 @@ def process_validation_metrics(
+         for var_name, var_vals in infos_dict.items():
+             var2vals[var_name].append(var_vals[sample_idx])
+ 
+-    np_mean = np.mean
+-    np_std = np.std
+-    reduce_fns_best_worst = [np.max, np.min]
++    # nan 感知聚合。score_if_closed 这类条件指标对未闭合样本返回 nan（"没闭合就没有
++    # 条件正确率"，用 0 填会把它和"闭合了但答错"混为一谈）。verl 原生用 np.mean，
++    # 一个 nan 就把整条曲线拉成 nan —— 2026-09-06 冒烟里 val 侧全 nan 就是这么来的。
++    # 训练侧已在 ray_trainer 用 nanmean，这里补齐 val 侧。
++    np_mean = _nan_safe(np.nanmean)
++    np_std = _nan_safe(np.nanstd)
++    reduce_fns_best_worst = [_nan_safe(np.nanmax), _nan_safe(np.nanmin)]
+     n_bootstrap = 1000
+ 
+     # 2. cache ns list
+@@ -698,5 +719,5 @@ def process_validation_metrics(
+     for data_source, var2metric2uid_vals in data_src2var2metric2uid_vals.items():
+         for var_name, metric2uid_vals in var2metric2uid_vals.items():
+             for metric_name, uid_vals in metric2uid_vals.items():
+-                data_src2var2metric2val[data_source][var_name][metric_name] = np.mean(uid_vals)
++                data_src2var2metric2val[data_source][var_name][metric_name] = _nan_safe(np.nanmean)(uid_vals)
+     return data_src2var2metric2val
+diff --git a/verl/trainer/ppo/ray_trainer.py b/verl/trainer/ppo/ray_trainer.py
+index d1eaa7bd..e3327d1d 100644
+--- a/verl/trainer/ppo/ray_trainer.py
++++ b/verl/trainer/ppo/ray_trainer.py
+@@ -527,6 +527,11 @@ class RayPPOTrainer:
+         with marked_timer("dump_rollout_generations", timing_raw, color="green"):
+             inputs = self.tokenizer.batch_decode(batch.batch["prompts"], skip_special_tokens=True)
+             outputs = self.tokenizer.batch_decode(batch.batch["responses"], skip_special_tokens=True)
++            if "stop_demo_pos" in batch.non_tensor_batch:  # dump the student's own output, not the stop-demo edit
++                orig = batch.non_tensor_batch["stop_demo_orig"]
++                outputs = [o if p < 0 else orig[i] for i, (o, p) in enumerate(zip(outputs, batch.non_tensor_batch["stop_demo_pos"]))]
++                reward_extra_infos_dict = dict(reward_extra_infos_dict)
++                reward_extra_infos_dict["stop_demo_pos"] = batch.non_tensor_batch["stop_demo_pos"]
+             scores = batch.batch["token_level_scores"].sum(-1).cpu().tolist()
+             sample_gts = [item.non_tensor_batch.get("reward_model", {}).get("ground_truth", None) for item in batch]
+ 
+@@ -1290,6 +1295,35 @@ class RayPPOTrainer:
+         old_log_prob = DataProto.from_tensordict(old_log_prob)
+         return old_log_prob, old_log_prob_mfu
+ 
++    def _attach_forced_cuts(self, gen_output: DataProto, batch: DataProto) -> dict:
++        """Stop demonstration: for each generated response, the earliest cut at which a forced answer is correct
++        (verl/trainer/ppo/forced_cut.py), stored as non-tensor "stop_demo_cut" (-1 if none) so it follows the row
++        through union and balancing."""
++        from verl.trainer.ppo.forced_cut import find_forced_cuts
++        from verl.utils.ray_utils import auto_await
++
++        assert self.config.actor_rollout_ref.rollout.n == 1, "stop demo assumes one response per prompt"
++        assert len(gen_output) == len(batch)
++        P = gen_output.batch["prompts"].shape[1]
++        attn = gen_output.batch["attention_mask"]
++        prompt_ids = [gen_output.batch["prompts"][i][attn[i, :P].bool()].tolist() for i in range(len(gen_output))]
++        resp_ids = [gen_output.batch["responses"][i][attn[i, P:].bool()].tolist() for i in range(len(gen_output))]
++        gts = [
++            rm.get("ground_truth") if isinstance(rm, dict) else None
++            for rm in batch.non_tensor_batch.get("reward_model", [None] * len(batch))
++        ]
++        think_id = self.tokenizer.convert_tokens_to_ids("</think>")
++
++        @auto_await
++        async def run():
++            return await find_forced_cuts(
++                self.llm_server_manager.get_client(), self.tokenizer, prompt_ids, resp_ids, gts, think_id
++            )
++
++        cuts, metrics = run()
++        gen_output.non_tensor_batch["stop_demo_cut"] = cuts
++        return metrics
++
+     def _update_actor(self, batch: DataProto) -> DataProto:
+         rollout_config = self.config.actor_rollout_ref.rollout
+         batch.meta_info["multi_turn"] = rollout_config.multi_turn.enable
+@@ -1420,6 +1454,9 @@ class RayPPOTrainer:
+         next_step_profile = False
+ 
+         for epoch in range(current_epoch, self.config.trainer.total_epochs):
++            from verl.trainer.ppo.stop_demo import stop_demo_adv, stop_demo_mode
++
++            print(f"[stop_demo] mode={stop_demo_mode()} adv={stop_demo_adv()} (verl/trainer/ppo/stop_demo.py)", flush=True)
+             for batch_dict in self.train_dataloader:
+                 if hasattr(self.actor_rollout_wg, "async_calls_finalize_fn_exec"):
+                     self.actor_rollout_wg.async_calls_finalize_fn_exec(blocking=False)
+@@ -1468,6 +1505,12 @@ class RayPPOTrainer:
+                         if curr_step_profile:
+                             self.llm_server_manager.start_profile()
+                         combined_gen_output = self.async_rollout_manager.generate_sequences(combined_gen_batch)
++                        # Stop demonstration: forced answering must run while the rollout servers are still awake.
++                        from verl.trainer.ppo.stop_demo import stop_demo_mode
++
++                        if stop_demo_mode() != "off":
++                            with marked_timer("forced_cut", timing_raw, color="yellow"):
++                                metrics.update(self._attach_forced_cuts(combined_gen_output, batch))
+                         self.checkpoint_manager.sleep_replicas()
+                         if curr_step_profile:
+                             self.llm_server_manager.stop_profile()
+@@ -1524,6 +1567,15 @@ class RayPPOTrainer:
+                         # extract reward_tensor and reward_extra_infos_dict for training
+                         reward_tensor, reward_extra_infos_dict = extract_reward(batch)
+ 
++                    # Stop demonstration (diagnostic, see verl/trainer/ppo/stop_demo.py). Placed after the reward so that
++                    # logged scores and the rollout dump describe the student's own outputs, and before old_log_prob so
++                    # that the modified responses are re-scored by the student.
++                    from verl.trainer.ppo.stop_demo import apply_stop_demo, stop_demo_mode
++
++                    if stop_demo_mode() != "off":
++                        with marked_timer("stop_demo", timing_raw, color="yellow"):
++                            metrics.update(apply_stop_demo(batch, self.tokenizer, stop_demo_mode()))
++
+                     # Operating Mode Selection:
+                     # - Bypass mode: Sets old_log_probs = rollout_log_probs (2 policies: π_rollout, π_θ)
+                     # - Decoupled mode: Recomputes old_log_probs as proximal anchor (3 policies: π_rollout, π_old, π_θ)
+@@ -1592,6 +1644,22 @@ class RayPPOTrainer:
+ 
+                         if reward_extra_infos_dict:
+                             batch.non_tensor_batch.update({k: np.array(v) for k, v in reward_extra_infos_dict.items()})
++                            # ── opd_project 补丁：把自定义 reward 字段聚合进训练指标 ──
++                            # verl 原生只把 reward_extra_info 放进 non_tensor_batch 和 rollout dump，
++                            # **训练时的 wandb 看不到**。而 OPD 必须分开看 完成率 / 仅完成正确率，
++                            # 否则合成后的 critic/score/mean 会把"能力涨了"和"写不完了"混为一谈
++                            # （2026-09-05：score 0.359→0.186 实为 0.71×0.511 → 0.26×0.708）。
++                            # 用 nanmean —— score_if_closed 对未闭合样本刻意为 nan。
++                            for _k, _v in reward_extra_infos_dict.items():
++                                if _k == "reward":
++                                    continue
++                                try:
++                                    _a = np.asarray(_v, dtype=float)
++                                    if _a.size and not np.all(np.isnan(_a)):
++                                        metrics[f"reward_extra/{_k}/mean"] = float(np.nanmean(_a))
++                                except (TypeError, ValueError):
++                                    pass   # 非数值字段跳过，不影响训练
++                            # ── 补丁结束 ──
+ 
+                         # compute rewards. apply_kl_penalty if available
+                         if self.config.algorithm.use_kl_in_reward:
+diff --git a/verl/workers/config/rollout.py b/verl/workers/config/rollout.py
+index 8162f8bf..d46150ed 100644
+--- a/verl/workers/config/rollout.py
++++ b/verl/workers/config/rollout.py
+@@ -60,6 +60,13 @@ class SamplingConfig(BaseConfig):
+     top_p: float = 1.0
+     do_sample: bool = True
+     n: int = 1
++    # ── opd_project 补丁：val 独立生成预算 ──
++    # verl 原生把 rollout.response_length 绑死 data.max_response_length，
++    # 训练和 val 只能同长度。OPD 需要「训练短(7,168，文献最优)、val 长(避免截断)」。
++    # ⚠ 必须放在 config 里而不是环境变量：AgentLoopWorker 是 Ray actor、跑在别的节点，
++    #   sbatch 里的 export 传不过去（2026-09-06 踩过）。config 会被 Ray 序列化传递。
++    # None = 沿用训练长度（不改变 verl 原生行为）。
++    response_length: Optional[int] = None
+ 
+ 
+ @dataclass
