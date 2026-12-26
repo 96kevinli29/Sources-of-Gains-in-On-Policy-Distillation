@@ -6,6 +6,20 @@ Hongyang (Kevin) Li, Yiming Zhu, Xiao Li, Caesar Wu, Said Mammar, Pascal Bouvry
 
 **Where do gains come from?** Across 14 mathematics comparisons, problems solved at least once before distillation account for 80.1–100% of the net pass@1 gain. Coverage can increase, decrease or stay fixed. Longer responses and more attempts can change which checkpoint performs better.
 
+## Public checkpoints
+
+Thinking mode only. Each row links the initial SFT model and its distilled counterpart on Hugging Face.
+
+| Student | SFT solutions | Teacher | Before | After |
+|---|---|---|---|---|
+| 0.6B | Qwen3-8B | 8B | [SFT](https://huggingface.co/96kevinli29/Qwen3-0.6B-Qwen3-8B-SFT) | [OPD](https://huggingface.co/96kevinli29/Qwen3-0.6B-Qwen3-8B-OPD-Distill-TeacherSFT) |
+| 0.6B | DeepSeek-R1 | 8B | [SFT](https://huggingface.co/96kevinli29/Qwen3-0.6B-R1-SFT) | [OPD](https://huggingface.co/96kevinli29/Qwen3-0.6B-Qwen3-8B-OPD-Distill) |
+| 1.7B | Qwen3-8B | 8B | [SFT](https://huggingface.co/96kevinli29/Qwen3-1.7B-Qwen3-8B-SFT) | [OPD](https://huggingface.co/96kevinli29/Qwen3-1.7B-Qwen3-8B-OPD-Distill-TeacherSFT) |
+| 1.7B | DeepSeek-R1 | 8B | [SFT](https://huggingface.co/96kevinli29/Qwen3-1.7B-R1-SFT) | [OPD](https://huggingface.co/96kevinli29/Qwen3-1.7B-Qwen3-8B-OPD-Distill) |
+| 4B | Qwen3-8B | 8B | [SFT](https://huggingface.co/96kevinli29/Qwen3-4B-Qwen3-8B-SFT) | [OPD](https://huggingface.co/96kevinli29/Qwen3-4B-Qwen3-8B-OPD-Distill-TeacherSFT) |
+| 4B | DeepSeek-R1 | 8B | [SFT](https://huggingface.co/96kevinli29/Qwen3-4B-R1-SFT) | [OPD](https://huggingface.co/96kevinli29/Qwen3-4B-Qwen3-8B-OPD-Distill) |
+| 1.7B | Qwen3-8B | 4B | [SFT](https://huggingface.co/96kevinli29/Qwen3-1.7B-Qwen3-8B-SFT) | [OPD](https://huggingface.co/96kevinli29/Qwen3-1.7B-Qwen3-4B-OPD-Distill) |
+
 ## Reproduce the main analyses
 
 Use Python 3.11+, GNU Make and TeX Live with `kpsewhich` and TeX Gyre fonts. No GPU or model download is needed for this check.
