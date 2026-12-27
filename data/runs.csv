@@ -8,6 +8,7 @@ A_A3_0p6b_s2,control,142,Qwen3-0.6B-ColdStart,Qwen3-8B,,,7168,214,2,128,32,1,3e-
 E_E1_4b_s1,non-thinking route,212,Qwen3-4B-Base,Qwen3-8B,,,7168,212,2,128,32,1,3e-6,10,seq-mean-token-sum-norm,7168,71
 E_E2_1p7b_s1,non-thinking route,212,Qwen3-1.7B-Base,Qwen3-8B,,,7168,212,2,128,32,1,3e-6,10,seq-mean-token-sum-norm,7168,71
 E_E3_0p6b_s1,non-thinking route,212,Qwen3-0.6B-Base,Qwen3-8B,,,7168,212,2,128,32,1,3e-6,10,seq-mean-token-sum-norm,7168,71
-A_A2_1p7b_SPT_T4B_s1,thinking route with teacher Qwen3-4B (Section 5),142,Qwen3-1.7B-ColdStart_sameprobT,Qwen3-4B,opd_dapo_eopd.parquet,1,7168,142,2,128,32,1,3e-6,10,seq-mean-token-sum-norm,7168,71
+A_A2_1p7b_SPT_T4B_s1,thinking route with teacher Qwen3-4B (Section 4.2),142,Qwen3-1.7B-ColdStart_sameprobT,Qwen3-4B,opd_dapo_eopd.parquet,1,7168,142,2,128,32,1,3e-6,10,seq-mean-token-sum-norm,7168,71
 SD_stop_1p7b_s2,stop supervision (Appendix D),,Qwen3-1.7B-ColdStart,Qwen3-8B,opd_dapo_eopd.parquet,2,7168,40,2,128,32,1,3e-6,10,seq-mean-token-sum-norm,7168,20
 SD_truncate_1p7b_s2,truncation-only baseline for stop supervision (Appendix D),,Qwen3-1.7B-ColdStart,Qwen3-8B,opd_dapo_eopd.parquet,2,7168,40,2,128,32,1,3e-6,10,seq-mean-token-sum-norm,7168,20
+A3B_0p6b_16k_s2,"longer rollout diagnostic (steps 1-7 only, Appendix D)",,Qwen3-0.6B-ColdStart,Qwen3-8B,opd_dapo_eopd.parquet,2,16384,40,2,128,32,1,3e-6,10,seq-mean-token-sum-norm,7168,40

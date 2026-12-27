@@ -22,7 +22,7 @@ Thinking mode only. Each row links the initial SFT model and its distilled count
 
 ## Reproduce the main analyses
 
-Use Python 3.11+, GNU Make and TeX Live with `kpsewhich` and TeX Gyre fonts. No GPU or model download is needed for this check.
+Use Python 3.11 or 3.12, GNU Make and TeX Live with `kpsewhich` and TeX Gyre fonts. No GPU or model download is needed for this check.
 
 ```bash
 git clone https://github.com/96kevinli29/Sources-of-Gains-in-On-Policy-Distillation.git
@@ -31,16 +31,20 @@ python -m pip install -r requirements.txt
 make verify PY=python
 ```
 
-The check regenerates nine tables, two CSVs and two figures in `generated/`. It compares table numbers, both CSVs and figure text with the supplied reference results. The reference TeX files are table fragments. See the [paper](https://seafill.info/opd/paper.pdf) for full typesetting.
+The check regenerates eleven tables, two CSVs and two figures in `generated/`. It compares table numbers, both CSVs and figure text with the supplied reference results. The reference TeX files are table fragments. See the [paper](https://seafill.info/opd/paper.pdf) for full typesetting.
 
 | Question | Entry point |
 | --- | --- |
 | Which problems contribute to pass@1? | [Gain decomposition](code_rev/gain_decomposition.py) |
+| How uncertain are the estimated gains? | [Paired bootstrap](code_rev/paired_intervals.py) |
+| Does reasoning closure decline at a longer training limit? | [Seven-step comparison](code_rev/closure_budget.py) · [Closure indicators](data/tables/closure_budget.csv) |
 | What if we change the sampling protocol or teacher? | [Robustness checks](code_rev/robustness_tables.py) |
 | How do attempts and token limits interact? | [Budget figure](code_rev/paired_budgets.py) · [Scores](data/tables/paired_budgets.csv) |
 | Do different SFT starts lead to the same solved set? | [Initialization figure](code_rev/paired_converge.py) |
 
 ## Scope and data
+
+The optional [overlap screen](code_rev/overlap.py) requires PyArrow and the prepared training and evaluation files under `datasets/`. Run `make overlap` after preparing those files. The longer rollout probe covers seven steps with different prompt batches across runs.
 
 - [Compact scores](data/tables/rev_samples.csv.gz) contain ordered outcomes, without response text. The main mathematics decomposition uses 32 attempts per GSM8K problem and 48 per AMC23 or AIME 2026 problem. The [extended coverage file](data/tables/paired_coverage120.csv) uses targeted sampling up to 120 attempts. It is not a uniform 120-sample estimate.
 - [Run inventory](data/runs.csv), [training configs](train/configs), [scripts](train/scripts) and [verl changes](train/verl) document training and evaluation. Adapt cluster paths, environments and scheduler settings before use. The historical control run uses DeepSeek-R1 solutions.

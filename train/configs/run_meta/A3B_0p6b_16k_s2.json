@@ -1,0 +1,22 @@
+{
+  "exp_name": "A3B_0p6b_16k_s2",
+  "arm": "A3B_0p6b_16k",
+  "student": "Qwen3-0.6B-ColdStart",
+  "teacher": "Qwen3-8B",
+  "max_resp": 16384,
+  "loss_agg_mode": "seq-mean-token-sum-norm",
+  "loss_scale_factor": 7168,
+  "loss_max_clamp": 1.0,
+  "lr": "3e-6",
+  "lr_warmup_steps": 10,
+  "tbs": 128,
+  "mini": 32,
+  "rollout_n": 1,
+  "max_steps": 40,
+  "epochs": 2,
+  "rollout_mem": 0.8,
+  "teacher_mem": 0.45,
+  "per_gpu_tok": 17409,
+  "save_freq": 40,
+  "keep_ckpt": 3
+}
